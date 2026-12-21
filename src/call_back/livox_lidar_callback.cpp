@@ -25,11 +25,41 @@
 #include "livox_lidar_callback.h"
 
 #include "livox_lidar_api.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 #include <iostream>
 
 namespace livox_ros {
+
+namespace {
+
+// vitomGUI: a Mid-360's unit file is of one LiDAR (mid360_unit/). A LiDAR that says it is another one stops the
+// driver, as a unit file it cannot read does: the driver sets nothing on it and publishes no cloud of it.
+// `pushed`: the serial number is of the state the LiDAR pushes, not of its connection.
+void RefuseOtherMid360(LdsLidar* lds_lidar, const uint32_t handle, const uint8_t dev_type, const char* sn,
+                       const size_t sn_size, const bool pushed) {
+  uint8_t index = 0;
+  if (lds_lidar->cache_index_.GetIndex(kLivoxLidarType, handle, index) != 0) {
+    return;
+  }
+  // A serial number has the 16 bytes of the LiDAR's messages at most.
+  const std::string serial(sn, strnlen(sn, std::min(sn_size, sizeof(LivoxLidarInfo::sn))));
+  std::string why;
+  if (pushed ? lds_lidar->SameMid360(index, serial, why)
+             : lds_lidar->VerifyMid360Unit(index, dev_type, serial, why)) {
+    return;
+  }
+  // From a thread of the SDK: no destructor may run (the SDK's would wait for this very thread).
+  std::cerr << "[FATAL] mid360_unit_path of " << IpNumToString(handle) << ": " << why << std::endl;
+  fflush(nullptr);
+  std::_Exit(EXIT_FAILURE);
+}
+
+}  // namespace
 
 void LivoxLidarCallback::LidarInfoChangeCallback(const uint32_t handle,
                                            const LivoxLidarInfo* info,
@@ -60,6 +90,9 @@ void LivoxLidarCallback::LidarInfoChangeCallback(const uint32_t handle,
       return;
     }
   } else {
+    // vitomGUI: the LiDAR at this address must be its unit file's, before the driver sets anything on it.
+    RefuseOtherMid360(lds_lidar, handle, info->dev_type, info->sn, sizeof(info->sn), false);
+
     // set the lidar according to the user-defined config
     const UserLivoxLidarConfig& config = lidar_device->livox_config;
 
@@ -326,7 +359,6 @@ void LivoxLidarCallback::LidarStateInfoCallback(const uint32_t handle,
                                                 const uint8_t dev_type,
                                                 const char* info,
                                                 void* client_data) {
-  (void)dev_type;
   if (client_data == nullptr || info == nullptr) {
     return;
   }
@@ -337,8 +369,16 @@ void LivoxLidarCallback::LidarStateInfoCallback(const uint32_t handle,
   }
   rapidjson::Document state;
   state.Parse(info);
-  if (state.HasParseError() || !state.IsObject() || !state.HasMember("core_temp") ||
-      !state["core_temp"].IsInt()) {
+  if (state.HasParseError() || !state.IsObject()) {
+    return;
+  }
+  // vitomGUI: the LiDAR says who it is in the state it pushes too (key 0x8000): one put in the place of the unit
+  // file's while the driver runs is refused as at its connection.
+  if (state.HasMember("sn") && state["sn"].IsString()) {
+    RefuseOtherMid360(lds_lidar, handle, dev_type, state["sn"].GetString(), state["sn"].GetStringLength(),
+                      true);
+  }
+  if (!state.HasMember("core_temp") || !state["core_temp"].IsInt()) {
     return;
   }
   // Key 0x8007 of Livox's Mid-360 protocol: "Core temperature (Unit: 0.01 C)".

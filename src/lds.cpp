@@ -31,6 +31,7 @@
 
 #include "lds.h"
 #include "comm/ldq.h"
+#include "livox_lidar_def.h"
 
 namespace livox_ros {
 
@@ -44,7 +45,57 @@ Lds::Lds(const double publish_freq, const uint8_t data_src)
       publish_freq_(publish_freq),
       data_src_(data_src),
       request_exit_(false) {
+  for (uint32_t i = 0; i < kMaxSourceLidar; i++) {
+    mid360_unit_states_[i] = kMid360UnitNone;
+  }
   ResetLds(data_src_);
+}
+
+// vitomGUI: see lds.h.
+bool Lds::VerifyMid360Unit(uint8_t index, uint8_t dev_type, const std::string& serial, std::string& why) {
+  {
+    std::lock_guard<std::mutex> lock(reported_serial_mutex_);
+    reported_serials_[index] = serial;
+  }
+  const Mid360Unit* unit = mid360_units_[index].get();
+  if (unit == nullptr) {
+    return true;
+  }
+  if (dev_type != kLivoxLidarTypeMid360 && dev_type != kLivoxLidarTypeMid360s) {
+    why = "the unit file is of a Mid-360, and this LiDAR reports device type " + std::to_string(dev_type);
+  } else if (serial != unit->lidar_serial()) {
+    why = "the unit file is of LiDAR " + unit->lidar_serial() + ", and this LiDAR reports " +
+          (serial.empty() ? "no serial number" : serial);
+  } else {
+    mid360_unit_states_[index] = kMid360UnitVerified;
+    return true;
+  }
+  mid360_unit_states_[index] = kMid360UnitRefused;
+  return false;
+}
+
+bool Lds::SameMid360(uint8_t index, const std::string& pushed_serial, std::string& why) {
+  const Mid360Unit* unit = mid360_units_[index].get();
+  std::lock_guard<std::mutex> lock(reported_serial_mutex_);
+  // Compared as far as the known serial number goes: the SDK's text of a pushed one may run on past it (it
+  // reads the 16 bytes, which it did not clear first, up to a zero).
+  const std::string known = unit != nullptr ? unit->lidar_serial() : reported_serials_[index];
+  if (!known.empty() && pushed_serial.compare(0, known.size(), known) == 0) {
+    return true;
+  }
+  if (unit == nullptr) {
+    reported_serials_[index] = pushed_serial;  // a raw cloud: /lidar_calibration says whose it is now
+    return true;
+  }
+  why = "the unit file is of LiDAR " + known + ", and the state this LiDAR pushes names " +
+        (pushed_serial.empty() ? "no serial number" : pushed_serial);
+  mid360_unit_states_[index] = kMid360UnitRefused;
+  return false;
+}
+
+std::string Lds::ReportedSerial(uint8_t index) {
+  std::lock_guard<std::mutex> lock(reported_serial_mutex_);
+  return reported_serials_[index];
 }
 
 // vitomGUI: at most this many readings wait to be published; the oldest go first.

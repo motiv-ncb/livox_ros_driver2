@@ -102,6 +102,10 @@ class Lddc final {
   void PollingLidarPointCloudData(uint8_t index, LidarDevice *lidar);
   void PollingLidarImuData(uint8_t index, LidarDevice *lidar);
   void PublishTemperatures();
+  // vitomGUI: a Mid-360's unit file, applied to a cloud before its message is made, and what was done to the
+  // cloud, on /lidar_calibration.
+  bool ApplyMid360Unit(uint8_t index, StoragePacket& pkg);
+  void PublishCalibration(uint8_t index);
 
   void PublishPointcloud2(LidarDataQueue *queue, uint8_t index, const std::string& frame_id);
   void PublishCustomPointcloud(LidarDataQueue *queue, uint8_t index, const std::string& frame_id);
@@ -158,6 +162,9 @@ class Lddc final {
   PublisherPtr global_imu_pub_;
   // vitomGUI: the LiDAR's core temperature, /lidar_temperature
   rclcpp::Publisher<sensor_msgs::msg::Temperature>::SharedPtr temperature_pub_;
+  // vitomGUI: whether the cloud is calibrated and with which unit file, /lidar_calibration
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr calibration_pub_;
+  std::chrono::steady_clock::time_point calibration_due_[kMaxSourceLidar];
 #endif
 
   livox_ros::DriverNode *cur_node_;

@@ -28,6 +28,115 @@ accelerometer only. The core temperature is the nearest to it (vitomSLAM's
 
 Until 21 Dec 2026 this was a patch in vitomGUI (`contracts/livox/temperature.patch`).
 
+### A Mid-360's own calibration: `mid360_unit_path`, `/lidar_calibration`
+
+lidar_calib fits one Mid-360's field of sensor errors against a TLS
+(`lidar_calib.py mid360 fit`): its elevation, azimuth and range errors by
+azimuth sector, elevation band, sweep direction, laser line, range and
+reflectivity, 338 values. It was applied afterwards, to a recording
+(`mid360 apply`). With `mid360_unit_path` in a LiDAR's entry of `lidar_configs`,
+the driver applies that LiDAR's field to every point before it publishes the
+cloud, as motiv-ncb's Hesai driver does for an XT-32 (`xt32_unit_path`):
+
+```json
+"lidar_configs" : [
+  {
+    "ip" : "192.168.1.12",
+    "pcl_data_type" : 1,
+    "pattern_mode" : 0,
+    "extrinsic_parameter" : {"roll": 0.0, "pitch": 0.0, "yaw": 0.0, "x": 0, "y": 0, "z": 0},
+    "mid360_unit_path" : "/path/to/mid360_unit_20.json"
+  }
+]
+```
+
+Empty or missing, the cloud is as the LiDAR gives it, as before. vitomGUI writes
+the file and the setting at every launch, from `sensors.lidar.params.mid360_unit`
+of the scanner's unit file.
+
+| Topic | Type | What |
+|---|---|---|
+| `/lidar_points` | as before | With a unit file: `x`, `y`, `z` of every point from `rmin_m` to `rmax_m` of the file (0.3 to 25 m) corrected. Nothing else of a point changes, and no point is added or left out |
+| `/lidar_calibration` | `std_msgs/String` | Which calibration the cloud has, as JSON, once a second while clouds are published. ROS 2 only |
+
+`/lidar_calibration` of a corrected cloud, then of a raw one:
+
+```json
+{"applied":true,"lidar_serial":"ARMCP140030614","format":"lidar_calib/mid360-unit/1",
+ "unit":{"serial":"20","label":"parrot-20"},
+ "field":{"created":"2026-12-12 11:39","source_sha256":"41e4dc0c…"}}
+{"applied":false,"lidar_serial":"ARMCP140030614"}
+```
+
+`lidar_serial` is what the LiDAR itself reports; the rest is the unit file's own:
+`field.source_sha256` is the checksum of lidar_calib's field file the values came
+from. A recording of the topic so says which cloud it holds.
+
+**The cloud is `mid360 apply`'s.** `src/mid360_unit/mid360_field.hpp` follows
+lidar_calib's Python operation by operation (`lcal/mid360/field.py`, `cmd_apply`
+in `lcal/mid360/cli.py`), so the driver publishes the numbers the tool writes, to
+the last bit. That holds only without fused multiply-add and without
+`-ffast-math`: `CMakeLists.txt` builds `mid360_unit.cpp` with
+`-ffp-contract=off`, and the header refuses to compile with `-ffast-math`. The
+correction takes 3 to 8 ms a cloud (20 000 points, 10 clouds a second) on a
+desktop PC, by how busy the PC is.
+
+**The driver refuses rather than publish a cloud it is not sure of.** A recording
+with a calibration in its metadata must have that calibration in its points.
+
+| When | What stops it | What happens |
+|---|---|---|
+| At start, before anything is sent to the LiDAR | The unit file cannot be read, is of another format or of another model's grid, or holds a value no unit can have (an angle above 0.02 rad, a range above 0.3 m) | The driver says why and exits |
+| | Settings that change the points before the field: `extrinsic_parameter` not all zero, `pcl_data_type` not 1, `pattern_mode` not 0 | The same |
+| When the LiDAR answers | It is no Mid-360 or Mid-360S, or reports another serial number than the file's `unit.lidar_serial` | The driver sets nothing on it, says both serial numbers and exits |
+| While it runs | The state the LiDAR pushes names another serial number: another LiDAR at the same address | The same |
+
+A launch that starts an exited driver again (vitomGUI's does, every 2 s) repeats
+the reason in its log until the unit file or the LiDAR is the right one; no cloud
+is published meanwhile. With `publish_freq` other than 10 the driver only warns:
+a point's sweep direction is found within its own cloud, and the field was fitted
+on clouds of 100 ms.
+
+**The unit file** is JSON, format `lidar_calib/mid360-unit/1`, laid out after
+lidar_calib's XT-32 unit files:
+
+| Key | What |
+|---|---|
+| `format` | `lidar_calib/mid360-unit/1` |
+| `unit.serial`, `unit.label` | The scanner's serial number and name, as text: what `/lidar_calibration` says |
+| `unit.lidar_serial` | The serial number the LiDAR itself reports. The driver publishes no cloud of another LiDAR |
+| `field.created`, `field.source_sha256` | When the field was fitted, and the checksum of lidar_calib's field file, as text |
+| `field.grid` | The model's grid: `az_sectors`, `elevation_bands_deg`, `ri_range_knots_m`, `ri_intensity_knots`, `period_s`, `branch_window_s`. It must be the grid compiled into the driver (`mid360_field.hpp`) |
+| `field.values` | `br_el`, `br_az` (96 values each), `ln_el` (32), `ln_az`, `ln_rho` (4 each), `ln_h` (16), `ri` (90): radians, and metres for `ln_rho` and `ri` |
+| `field.apply` | `rmin_m`, `rmax_m`: a point nearer or farther is left as it is; `candidate_rmin_m`: the points a sweep direction is found from |
+
+Anything else in it (notes, the recordings it was fitted on) is not read.
+
+The files: `mid360_field.hpp` is the model (no ROS, no JSON, C++14);
+`mid360_field_json.hpp` reads the unit file with the driver's rapidjson;
+`mid360_unit.h` and `.cpp` are the driver's side of it (`Mid360Unit`: the
+settings it needs, the correction of one cloud, the text of
+`/lidar_calibration`). In the driver's own files: the setting
+(`parse_livox_lidar_cfg.cpp`, `comm.h`), loading the file and the refusals at
+start (`lds_lidar.cpp`, `livox_ros_driver2.cpp`), the serial number checks
+(`livox_lidar_callback.cpp`, `lds.cpp`), the correction and the topic
+(`lddc.cpp`).
+
+**How it was checked** (21 Dec 2026, with Parrot-20's field and recordings, on
+ROS 2 Jazzy, a Release build made with the command of vitomGUI's installer):
+
+- The driver's library against lidar_calib's Python, on four whole recordings:
+  4 919 clouds, 98 292 192 points, none different in any bit.
+- The driver's node against a simulated Mid-360S that speaks Livox's protocol and
+  replays a recording's points (in a container without network): the published
+  clouds against lidar_calib, with and without time sync, as `PointCloud2` and as
+  `CustomMsg`; raw clouds unchanged; and every refusal of the table above.
+
+The programs of those checks are not in this repository: they need lidar_calib
+and recordings. At a LiDAR's first start with its unit file, look at the driver's
+log, which names the file it loaded, and at `/lidar_calibration`, which must say
+`"applied":true`.
+
 # Livox ROS Driver 2
 
 Livox ROS Driver 2 is the 2nd-generation driver package used to connect LiDAR products produced by Livox, applicable for ROS (noetic recommended) and ROS2 (foxy or humble recommended).

@@ -80,7 +80,15 @@ ament_auto_add_library(${PROJECT_NAME} SHARED
 
   src/call_back/lidar_common_callback.cpp
   src/call_back/livox_lidar_callback.cpp
+
+  src/mid360_unit/mid360_unit.cpp
 )
+
+# vitomGUI: the Mid-360 unit file's field is a port of lidar_calib's arithmetic, operation by operation. No
+# fused multiply-add (the compiler's choice on aarch64), or its last digit differs from the offline tool's.
+if(CMAKE_COMPILER_IS_GNUCXX OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  set_source_files_properties(src/mid360_unit/mid360_unit.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 
 # get include directories of custom msg headers
 rosidl_get_typesupport_target(cpp_typesupport_target

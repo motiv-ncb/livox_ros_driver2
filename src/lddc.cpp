@@ -183,6 +183,50 @@ void Lddc::PublishTemperatures() {
 #endif
 }
 
+// vitomGUI: a Mid-360 with a unit file (mid360_unit_path of its lidar_configs entry) has every cloud
+// corrected with it before its message is made: the cloud published, and recorded, is the calibrated one.
+// False for a cloud that must not be published: its LiDAR has not said that it is the unit file's.
+bool Lddc::ApplyMid360Unit(uint8_t index, StoragePacket& pkg) {
+  Mid360Unit* unit = lds_->mid360_units_[index].get();
+  if (unit == nullptr) {
+    return true;
+  }
+  if (lds_->mid360_unit_states_[index] != Lds::kMid360UnitVerified) {
+    printf("Cloud not published: the LiDAR has not said that it is its unit file's (mid360_unit_path).\n");
+    return false;
+  }
+  unit->Correct(pkg.points);
+  return true;
+}
+
+// vitomGUI: what was done to the cloud of each LiDAR, once a second while it is published, as JSON in a
+// std_msgs/String on /lidar_calibration: {"applied": false, "lidar_serial": ...} for a cloud as the LiDAR
+// gave it, and with a unit file {"applied": true, "lidar_serial", "format", "unit": {"serial", "label"},
+// "field": {"created", "source_sha256"}}, the file's own values. A recording so says which it holds.
+void Lddc::PublishCalibration(uint8_t index) {
+#ifdef BUILDING_ROS2
+  const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+  if (now < calibration_due_[index]) {
+    return;
+  }
+  calibration_due_[index] += std::chrono::seconds(1);
+  if (calibration_due_[index] <= now) {
+    calibration_due_[index] = now + std::chrono::seconds(1);
+  }
+  if (!calibration_pub_) {
+    calibration_pub_ = cur_node_->create_publisher<std_msgs::msg::String>("/lidar_calibration", 10);
+    DRIVER_INFO(*cur_node_, "/lidar_calibration publish whether the cloud is calibrated, and with which unit file");
+  }
+  const Mid360Unit* unit = lds_->mid360_units_[index].get();
+  const std::string serial = lds_->ReportedSerial(index);
+  std_msgs::msg::String message;
+  message.data = unit ? unit->Status(serial) : Mid360Unit::RawStatus(serial);
+  calibration_pub_->publish(message);
+#else
+  (void)index;
+#endif
+}
+
 void Lddc::PollingLidarPointCloudData(uint8_t index, LidarDevice *lidar) {
   LidarDataQueue *p_queue = &lidar->data;
   if (p_queue == nullptr || p_queue->storage_packet == nullptr) {
@@ -231,11 +275,15 @@ void Lddc::PublishPointcloud2(LidarDataQueue *queue, uint8_t index, const std::s
       printf("Publish point cloud2 failed, the pkg points is empty.\n");
       continue;
     }
+    if (!ApplyMid360Unit(index, pkg)) {
+      continue;
+    }
 
     PointCloud2 cloud;
     uint64_t timestamp = 0;
     InitPointcloud2Msg(pkg, cloud, timestamp, frame_id);
     PublishPointcloud2Data(index, timestamp, cloud);
+    PublishCalibration(index);
   }
 }
 
@@ -247,11 +295,15 @@ void Lddc::PublishCustomPointcloud(LidarDataQueue *queue, uint8_t index, const s
       printf("Publish custom point cloud failed, the pkg points is empty.\n");
       continue;
     }
+    if (!ApplyMid360Unit(index, pkg)) {
+      continue;
+    }
 
     CustomMsg livox_msg;
     InitCustomMsg(livox_msg, pkg, index, frame_id);
     FillPointsToCustomMsg(livox_msg, pkg);
     PublishCustomPointData(livox_msg, index);
+    PublishCalibration(index);
   }
 }
 
@@ -272,6 +324,9 @@ void Lddc::PublishPclMsg(LidarDataQueue *queue, uint8_t index, const std::string
     QueuePop(queue, &pkg);
     if (pkg.points.empty()) {
       printf("Publish point cloud failed, the pkg points is empty.\n");
+      continue;
+    }
+    if (!ApplyMid360Unit(index, pkg)) {
       continue;
     }
 

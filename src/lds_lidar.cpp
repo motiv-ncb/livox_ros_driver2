@@ -138,6 +138,29 @@ bool LdsLidar::InitLivoxLidar() {
     std::cout << "failed to parse user-defined config" << std::endl;
   }
 
+  // vitomGUI: the unit file of each Mid-360 that has one (mid360_unit_path). A file that cannot be applied,
+  // or settings that would change the points before its field, stop the driver before anything is sent to a
+  // LiDAR: it would publish a raw cloud as the calibrated one.
+  std::vector<std::unique_ptr<Mid360Unit>> units(user_configs.size());
+  for (size_t i = 0; i < user_configs.size(); ++i) {
+    const UserLivoxLidarConfig& config = user_configs[i];
+    if (config.mid360_unit_path.empty()) {
+      continue;
+    }
+    units[i].reset(new Mid360Unit());
+    std::string msg = Mid360Unit::Conflict(config);
+    if (!msg.empty() || !units[i]->Load(config.mid360_unit_path, msg)) {
+      mid360_unit_error_ = "mid360_unit_path of " + IpNumToString(config.handle) + ": " + msg;
+      return false;
+    }
+    std::cout << msg << std::endl;
+    if (publish_freq_ != 10.0) {
+      std::cout << "warning: the field of a mid360 unit was fitted on clouds of 100 ms (publish_freq 10): a point's "
+                << "sweep direction is found within its cloud, and shorter clouds leave more points without it"
+                << std::endl;
+    }
+  }
+
   // SDK initialization
   if (!LivoxLidarSdkInit(path_.c_str())) {
     std::cout << "Failed to init livox lidar sdk." << std::endl;
@@ -156,6 +179,11 @@ bool LdsLidar::InitLivoxLidar() {
     p_lidar->lidar_type = kLivoxLidarType;
     p_lidar->livox_config = config;
     p_lidar->handle = config.handle;
+    std::unique_ptr<Mid360Unit>& unit = units[&config - &user_configs[0]];
+    if (unit) {
+      g_lds_ldiar->mid360_units_[index] = std::move(unit);
+      g_lds_ldiar->mid360_unit_states_[index] = kMid360UnitWaiting;
+    }
 
     LidarExtParameter lidar_param;
     lidar_param.handle = config.handle;

@@ -114,6 +114,13 @@ bool LivoxLidarConfigParser::ParseUserConfigs(const rapidjson::Document &doc,
                   << IpNumToString(user_config.handle) << std::endl;
       }
     }
+    // vitomGUI: a Mid-360's unit file, whose field corrects every point (mid360_unit/); without it the
+    // cloud is as the LiDAR gives it.
+    if (config.HasMember("mid360_unit_path")) {
+      // What is not a path is no file: the driver then refuses to start, instead of going on without it.
+      user_config.mid360_unit_path = config["mid360_unit_path"].IsString() ?
+          config["mid360_unit_path"].GetString() : "(mid360_unit_path is not a string)";
+    }
     user_config.set_bits = 0;
     user_config.get_bits = 0;
 
