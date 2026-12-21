@@ -27,7 +27,10 @@
 #ifndef LIVOX_ROS_DRIVER_LDS_H_
 #define LIVOX_ROS_DRIVER_LDS_H_
 
+#include <deque>
 #include <map>
+#include <mutex>
+#include <utility>
 
 #include "comm/semaphore.h"
 #include "comm/comm.h"
@@ -65,6 +68,11 @@ class Lds {
   // get publishing frequency
   double GetLdsFrequency() { return publish_freq_; }
 
+  // vitomGUI: the LiDAR's core temperature, in degrees Celsius, as it pushes its
+  // state. Kept by the SDK's thread, published by the IMU's (Lddc).
+  void PushTemperature(uint8_t index, double celsius);
+  bool PopTemperature(uint8_t& index, double& celsius);
+
  public:
   uint8_t lidar_count_;                 /**< Lidar access handle. */
   LidarDevice lidars_[kMaxSourceLidar]; /**< The index is the handle */
@@ -76,6 +84,8 @@ class Lds {
   uint8_t data_src_;
  private:
   volatile bool request_exit_;
+  std::mutex temperature_mutex_;
+  std::deque<std::pair<uint8_t, double>> temperatures_;
 };
 
 }  // namespace livox_ros

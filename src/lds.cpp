@@ -47,6 +47,28 @@ Lds::Lds(const double publish_freq, const uint8_t data_src)
   ResetLds(data_src_);
 }
 
+// vitomGUI: at most this many readings wait to be published; the oldest go first.
+static const size_t kMaxWaitingTemperatures = 32;
+
+void Lds::PushTemperature(uint8_t index, double celsius) {
+  std::lock_guard<std::mutex> lock(temperature_mutex_);
+  if (temperatures_.size() >= kMaxWaitingTemperatures) {
+    temperatures_.pop_front();
+  }
+  temperatures_.emplace_back(index, celsius);
+}
+
+bool Lds::PopTemperature(uint8_t& index, double& celsius) {
+  std::lock_guard<std::mutex> lock(temperature_mutex_);
+  if (temperatures_.empty()) {
+    return false;
+  }
+  index = temperatures_.front().first;
+  celsius = temperatures_.front().second;
+  temperatures_.pop_front();
+  return true;
+}
+
 Lds::~Lds() {
   lidar_count_ = 0;
   ResetLds(0);

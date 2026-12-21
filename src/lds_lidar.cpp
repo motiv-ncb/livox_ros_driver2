@@ -180,6 +180,8 @@ bool LdsLidar::InitLivoxLidar() {
   }
 
   SetLivoxLidarInfoChangeCallback(LivoxLidarCallback::LidarInfoChangeCallback, g_lds_ldiar);
+  // vitomGUI: the state it pushes, for its core temperature (/lidar_temperature).
+  SetLivoxLidarInfoCallback(LivoxLidarCallback::LidarStateInfoCallback, g_lds_ldiar);
   return true;
 }
 

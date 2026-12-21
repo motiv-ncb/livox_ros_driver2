@@ -6,6 +6,28 @@ It depends on [our fork of the Livox SDK2](https://github.com/tu-darmstadt-ros-p
 
 Original instructions see below.
 
+## motiv-ncb's additions (branch `ros2-vitom`)
+
+### `/lidar_temperature` (`sensor_msgs/Temperature`)
+
+The LiDAR's core temperature, in degrees Celsius, each time the LiDAR pushes its
+state. `header.stamp`: when it came, on this PC's clock; `header.frame_id`: the
+LiDAR's frame (`frame_id` of its config).
+
+A Mid-360 or Mid-360S pushes its state to the PC by itself (Livox's protocol,
+command 0x0102, to the "push message" port of the driver's config). The SDK hands
+it over as JSON; its key `core_temp` (0x8007) is in 0.01 degrees Celsius. The
+driver registers the SDK's status callback (`SetLivoxLidarInfoCallback`), keeps
+each temperature, and publishes it from the thread that publishes the IMU. Livox
+does not say how often the state is pushed: once a second on a Mid-360S
+(Parrot-20, 15 Dec 2026). ROS 2 only.
+
+There is no IMU temperature: the LiDAR's IMU packets hold the gyroscope and the
+accelerometer only. The core temperature is the nearest to it (vitomSLAM's
+`imu.accel_bias_temp_slope` corrects the accelerometer's bias by it).
+
+Until 21 Dec 2026 this was a patch in vitomGUI (`contracts/livox/temperature.patch`).
+
 # Livox ROS Driver 2
 
 Livox ROS Driver 2 is the 2nd-generation driver package used to connect LiDAR products produced by Livox, applicable for ROS (noetic recommended) and ROS2 (foxy or humble recommended).

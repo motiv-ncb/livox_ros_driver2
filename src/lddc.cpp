@@ -158,6 +158,29 @@ void Lddc::DistributeImuData(void) {
     }
     PollingLidarImuData(lidar_id, lidar);
   }
+  PublishTemperatures();
+}
+
+// vitomGUI: each core temperature the LiDAR pushed since, as sensor_msgs/Temperature
+// on /lidar_temperature, in degrees Celsius, stamped when it came.
+void Lddc::PublishTemperatures() {
+#ifdef BUILDING_ROS2
+  uint8_t index = 0;
+  double celsius = 0.0;
+  while (lds_->PopTemperature(index, celsius)) {
+    if (!temperature_pub_) {
+      temperature_pub_ =
+          cur_node_->create_publisher<sensor_msgs::msg::Temperature>("/lidar_temperature", 10);
+      DRIVER_INFO(*cur_node_, "/lidar_temperature publish the LiDAR's core temperature");
+    }
+    sensor_msgs::msg::Temperature message;
+    message.header.stamp = cur_node_->now();
+    message.header.frame_id = lds_->lidars_[index].livox_config.frame_id;
+    message.temperature = celsius;
+    message.variance = 0.0;
+    temperature_pub_->publish(message);
+  }
+#endif
 }
 
 void Lddc::PollingLidarPointCloudData(uint8_t index, LidarDevice *lidar) {

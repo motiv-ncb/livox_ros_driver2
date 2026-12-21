@@ -322,6 +322,29 @@ void LivoxLidarCallback::EnableLivoxLidarImuDataCallback(livox_status status, ui
   }
 }
 
+void LivoxLidarCallback::LidarStateInfoCallback(const uint32_t handle,
+                                                const uint8_t dev_type,
+                                                const char* info,
+                                                void* client_data) {
+  (void)dev_type;
+  if (client_data == nullptr || info == nullptr) {
+    return;
+  }
+  LdsLidar* lds_lidar = static_cast<LdsLidar*>(client_data);
+  uint8_t index = 0;
+  if (lds_lidar->cache_index_.GetIndex(kLivoxLidarType, handle, index) != 0) {
+    return;  // a LiDAR not in the config
+  }
+  rapidjson::Document state;
+  state.Parse(info);
+  if (state.HasParseError() || !state.IsObject() || !state.HasMember("core_temp") ||
+      !state["core_temp"].IsInt()) {
+    return;
+  }
+  // Key 0x8007 of Livox's Mid-360 protocol: "Core temperature (Unit: 0.01 C)".
+  lds_lidar->PushTemperature(index, state["core_temp"].GetInt() / 100.0);
+}
+
 LidarDevice* LivoxLidarCallback::GetLidarDevice(const uint32_t handle, void* client_data) {
   if (client_data == nullptr) {
     std::cout << "failed to get lidar device, client data is nullptr" << std::endl;

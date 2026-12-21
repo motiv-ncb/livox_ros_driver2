@@ -37,6 +37,11 @@ class LivoxLidarCallback {
   static void LidarInfoChangeCallback(const uint32_t handle,
                                       const LivoxLidarInfo* info,
                                       void* client_data);
+  // vitomGUI: the state the LiDAR pushes, as JSON; its core temperature is kept.
+  static void LidarStateInfoCallback(const uint32_t handle,
+                                     const uint8_t dev_type,
+                                     const char* info,
+                                     void* client_data);
   static void WorkModeChangedCallback(livox_status status,
                                       uint32_t handle,
                                       LivoxLidarAsyncControlResponse *response,
