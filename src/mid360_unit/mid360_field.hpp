@@ -8,6 +8,14 @@
 //   ri            bilinear surface over range x reported intensity
 // A corrected point is the reported one minus the error, in spherical coordinates of the sensor frame.
 //
+// A unit file of format 2 may add common terms (lcal.mid360.field.common_terms): a second correction shared by the
+// 4 lines, the azimuth and elevation errors as functions of the elevation on a grid of knots,
+//   azimuth   = az0(el) + az_cos(el) cos az + az_sin(el) sin az
+//   elevation = el0(el) + el_cos(el) cos az + el_sin(el) sin az
+// linear in the elevation between the knots and held outside them. They are evaluated at the direction the 7
+// families have already corrected, and have their own range limits. Format 2 may also correct the families' angles
+// farther than their range terms (Field::ang_rmax).
+//
 // Points must be in the sensor frame (no extrinsic in the driver) with their own time, line 0-3, reflectivity and tag.
 // The sweep branch of a point is found inside its own cloud (the same line one scan-pattern revolution earlier and
 // later), as lidar_calib does: one Corrector per LiDAR, clouds in time order.
@@ -48,6 +56,19 @@ constexpr std::array<double, 9> kRiInten{0.0, 7.0, 14.0, 19.0, 25.0, 40.0, 71.0,
 constexpr double kPeriod = 1.0 / 182.14;  // nominal azimuth revolution (s), when it cannot be measured
 constexpr double kWin = 0.4e-3;           // time window of the branch partner search (s)
 
+constexpr size_t kMaxCommonKnots = 64;
+
+// The common terms of a unit (format 2): one value per elevation knot for each of the six terms, in rad.
+struct Common
+{
+  std::vector<double> knots_deg;  // increasing; empty: the unit has no common terms
+  std::vector<double> az0, el0, az_cos, az_sin, el_cos, el_sin;
+  double rmin{0.05};                                      // corrected only inside [rmin, rmax]
+  double rmax{std::numeric_limits<double>::infinity()};
+  std::string created, source_sha256;  // from the unit file, when it says
+  bool present() const { return !knots_deg.empty(); }
+};
+
 struct Field
 {
   std::array<double, kAzSectors * kNe> br_el{}, br_az{};
@@ -56,9 +77,12 @@ struct Field
   std::array<double, 16> ln_h{};  // [line][el cos, el sin, az cos, az sin]
   std::array<double, kRiRange.size() * kRiInten.size()> ri{};
   double rmin{0.3}, rmax{25.0};  // corrected only inside [rmin, rmax]
+  double ang_rmax{0.0};          // above rmax: the families' angles are corrected up to here (0: up to rmax)
   double cand_rmin{0.3};         // branch candidates: farther than this, tag 0
+  Common common;
   // Who it belongs to (from the unit file): the scanner's serial and label, and the serial the LiDAR reports.
   std::string serial, label, lidar_serial, created, source_sha256;
+  std::string format;  // of the unit file it came from
 };
 
 // One point, as the driver has it. x, y, z are corrected in place.
@@ -75,7 +99,10 @@ struct Point
 struct Debug
 {
   std::vector<double> dsr, d_el, d_az, d_rho;
-  std::vector<uint8_t> use;
+  std::vector<uint8_t> use;  // the families' angles are corrected
+  // Format 2: the families' range is corrected, the common terms are, and their values (0 without common terms).
+  std::vector<uint8_t> use_range, use_common;
+  std::vector<double> dc_el, dc_az;
 };
 
 namespace detail
@@ -125,6 +152,16 @@ inline void lin_idx(double x, const std::array<double, N> & k, int & j, double &
   const double xc = std::min(std::max(x, k[0]), k[N - 1]);
   int i = static_cast<int>(std::upper_bound(k.begin(), k.end(), xc) - k.begin()) - 1;
   j = std::min(std::max(i, 0), static_cast<int>(N) - 2);
+  frac = (xc - k[j]) / (k[j + 1] - k[j]);
+}
+
+// The same for knots read from the unit file (at least two).
+inline void lin_idx(double x, const std::vector<double> & k, int & j, double & frac)
+{
+  const size_t n = k.size();
+  const double xc = std::min(std::max(x, k[0]), k[n - 1]);
+  int i = static_cast<int>(std::upper_bound(k.begin(), k.end(), xc) - k.begin()) - 1;
+  j = std::min(std::max(i, 0), static_cast<int>(n) - 2);
   frac = (xc - k[j]) / (k[j + 1] - k[j]);
 }
 
@@ -195,23 +232,45 @@ public:
       dbg->d_az.resize(n);
       dbg->d_rho.resize(n);
       dbg->use.resize(n);
+      dbg->use_range.resize(n);
+      dbg->use_common.resize(n);
+      dbg->dc_el.assign(n, 0.0);
+      dbg->dc_az.assign(n, 0.0);
     }
+    const double ang_rmax = f_.ang_rmax > f_.rmax ? f_.ang_rmax : f_.rmax;
+    const bool has_common = f_.common.present();
     for (size_t i = 0; i < n; ++i) {
       Point & p = pts[i];
       const double r0 = sph_[i].rho;
-      const bool use = std::isfinite(r0) && r0 >= f_.rmin && r0 <= f_.rmax;
-      if (!use && !dbg) continue;  // Python computes the terms of every point and applies them to these only
-      const double rho = nan_to_num(sph_[i].rho), az = nan_to_num(sph_[i].az), el = nan_to_num(sph_[i].el);
-      double d_el, d_az, d_rho;
-      terms(rho, az, el, dsr_[i], std::min<int>(p.line, 3), p.inten, d_el, d_az, d_rho);
+      const bool fin = std::isfinite(r0);
+      const bool use = fin && r0 >= f_.rmin && r0 <= ang_rmax;    // the families' angles
+      const bool use_r = fin && r0 >= f_.rmin && r0 <= f_.rmax;   // the families' range
+      const bool use_c = has_common && fin && r0 >= f_.common.rmin && r0 <= f_.common.rmax;
+      if (!use && !use_c && !dbg) continue;  // Python computes the terms of every point and applies them to these only
+      double d_el = 0.0, d_az = 0.0, d_rho = 0.0;
+      if (use || dbg) {
+        const double rho = nan_to_num(sph_[i].rho), az = nan_to_num(sph_[i].az), el = nan_to_num(sph_[i].el);
+        terms(rho, az, el, dsr_[i], std::min<int>(p.line, 3), p.inten, d_el, d_az, d_rho);
+      }
+      double el2 = sph_[i].el - (use ? d_el : 0.0), az2 = sph_[i].az - (use ? d_az : 0.0);
+      const double r2 = r0 - (use_r ? d_rho : 0.0);
+      double dc_el = 0.0, dc_az = 0.0;
+      if (has_common && (use_c || dbg)) common_terms(nan_to_num(az2), nan_to_num(el2), dc_el, dc_az);
       if (dbg) {
         dbg->d_el[i] = d_el;
         dbg->d_az[i] = d_az;
         dbg->d_rho[i] = d_rho;
         dbg->use[i] = use;
+        dbg->use_range[i] = use_r;
+        dbg->use_common[i] = use_c;
+        dbg->dc_el[i] = dc_el;
+        dbg->dc_az[i] = dc_az;
       }
-      if (!use) continue;
-      const double el2 = sph_[i].el - d_el, az2 = sph_[i].az - d_az, r2 = r0 - d_rho;
+      if (!use && !use_c) continue;
+      if (use_c) {
+        el2 = el2 - dc_el;
+        az2 = az2 - dc_az;
+      }
       p.x = static_cast<float>(r2 * std::cos(el2) * std::cos(az2));
       p.y = static_cast<float>(r2 * std::cos(el2) * std::sin(az2));
       p.z = static_cast<float>(r2 * std::sin(el2));
@@ -390,6 +449,20 @@ private:
       }
     }
     d_rho += ri;
+  }
+
+  // lcal.mid360.field.common_terms for one point, in the same order of sums.
+  void common_terms(double az, double el, double & d_el, double & d_az) const
+  {
+    using namespace detail;
+    const Common & c = f_.common;
+    int j;
+    double w;
+    lin_idx(el * kRad2Deg, c.knots_deg, j, w);
+    const auto at = [j, w](const std::vector<double> & v) { return v[j] * (1 - w) + v[j + 1] * w; };
+    const double ca = std::cos(az), sa = std::sin(az);
+    d_az = at(c.az0) + at(c.az_cos) * ca + at(c.az_sin) * sa;
+    d_el = at(c.el0) + at(c.el_cos) * ca + at(c.el_sin) * sa;
   }
 
   Field f_;

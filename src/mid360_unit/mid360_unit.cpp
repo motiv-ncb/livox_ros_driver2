@@ -1,6 +1,7 @@
 // vitomGUI: see mid360_unit.h. Built with -ffp-contract=off (CMakeLists.txt).
 #include "mid360_unit/mid360_unit.h"
 
+#include <cmath>
 #include <sstream>
 
 #include "livox_lidar_def.h"
@@ -9,8 +10,6 @@
 #include "rapidjson/writer.h"
 
 namespace livox_ros {
-
-const char* const Mid360Unit::kFormat = "lidar_calib/mid360-unit/1";
 
 struct Mid360Unit::Impl {
   explicit Impl(const vitom::mid360::Field& field) : corrector(field) {}
@@ -52,6 +51,19 @@ bool Mid360Unit::Load(const std::string& path, std::string& msg) {
        << (field.label.empty() ? "" : " '" + field.label + "'") << " (" << path << "): field of LiDAR "
        << field.lidar_serial << ", fitted " << field.created << ", applied to points from " << field.rmin
        << " to " << field.rmax << " m";
+  if (field.ang_rmax > field.rmax) {
+    what << " (its angles to " << field.ang_rmax << " m)";
+  }
+  if (field.common.present()) {
+    what << ", and common terms on " << field.common.knots_deg.size() << " elevation knots";
+    if (!field.common.created.empty()) {
+      what << ", fitted " << field.common.created;
+    }
+    what << ", applied from " << field.common.rmin << " m";
+    if (std::isfinite(field.common.rmax)) {
+      what << " to " << field.common.rmax << " m";
+    }
+  }
   if (vitom::mid360::fused_multiply_add()) {
     what << "; built with fused multiply-add: the last digit may differ from lidar_calib's";
   }
@@ -97,7 +109,7 @@ std::string Mid360Unit::Status(const std::string& reported_serial) const {
   if (impl_) {
     const vitom::mid360::Field& field = impl_->corrector.field();
     w.Key("format");
-    w.String(kFormat);
+    w.String(field.format.c_str());
     w.Key("unit");
     w.StartObject();
     w.Key("serial");
@@ -111,6 +123,21 @@ std::string Mid360Unit::Status(const std::string& reported_serial) const {
     w.String(field.created.c_str());
     w.Key("source_sha256");
     w.String(field.source_sha256.c_str());
+    if (field.ang_rmax > field.rmax) {
+      w.Key("angular_rmax_m");
+      w.Double(field.ang_rmax);
+    }
+    if (field.common.present()) {  // format 2: the common terms went on the cloud too
+      w.Key("common");
+      w.StartObject();
+      w.Key("created");
+      w.String(field.common.created.c_str());
+      w.Key("source_sha256");
+      w.String(field.common.source_sha256.c_str());
+      w.Key("knots");
+      w.Uint(static_cast<unsigned>(field.common.knots_deg.size()));
+      w.EndObject();
+    }
     w.EndObject();
   }
   w.EndObject();

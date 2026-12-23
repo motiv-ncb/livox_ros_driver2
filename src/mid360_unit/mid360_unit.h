@@ -1,7 +1,8 @@
 // vitomGUI: the calibration of one Livox Mid-360 / Mid-360S unit, applied to every cloud before it is published.
 //
-// The unit file (format lidar_calib/mid360-unit/1) holds the LiDAR's field of sensor errors, fitted against a
-// TLS by lidar_calib (`lidar_calib.py mid360 fit`). mid360_field.hpp is a port of lidar_calib's offline tool
+// The unit file (format lidar_calib/mid360-unit/1 or /2) holds the LiDAR's field of sensor errors, fitted against a
+// TLS by lidar_calib (`lidar_calib.py mid360 fit`); format 2 adds the common terms, a second correction shared by
+// the LiDAR's 4 lines. mid360_field.hpp is a port of lidar_calib's offline tool
 // (`mid360 apply`), operation by operation, so the driver publishes the cloud the tool writes: bit for bit, when
 // this file is built without fused multiply-add (-ffp-contract=off, set in CMakeLists.txt) and without
 // -ffast-math, which the port refuses.
@@ -23,8 +24,6 @@ namespace livox_ros {
 
 class Mid360Unit {
  public:
-  static const char* const kFormat;  // lidar_calib/mid360-unit/1
-
   Mid360Unit();
   ~Mid360Unit();
 

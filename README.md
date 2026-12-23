@@ -33,7 +33,8 @@ Until 21 Dec 2026 this was a patch in vitomGUI (`contracts/livox/temperature.pat
 lidar_calib fits one Mid-360's field of sensor errors against a TLS
 (`lidar_calib.py mid360 fit`): its elevation, azimuth and range errors by
 azimuth sector, elevation band, sweep direction, laser line, range and
-reflectivity, 338 values. It was applied afterwards, to a recording
+reflectivity, 338 values, and, since 23 Dec 2026, a second set shared by the
+LiDAR's 4 lines, its common terms. It was applied afterwards, to a recording
 (`mid360 apply`). With `mid360_unit_path` in a LiDAR's entry of `lidar_configs`,
 the driver applies that LiDAR's field to every point before it publishes the
 cloud, as motiv-ncb's Hesai driver does for an XT-32 (`xt32_unit_path`):
@@ -56,21 +57,28 @@ of the scanner's unit file.
 
 | Topic | Type | What |
 |---|---|---|
-| `/lidar_points` | as before | With a unit file: `x`, `y`, `z` of every point from `rmin_m` to `rmax_m` of the file (0.3 to 25 m) corrected. Nothing else of a point changes, and no point is added or left out |
+| `/lidar_points` | as before | With a unit file: `x`, `y`, `z` of every point from `rmin_m` to `rmax_m` of the file (0.3 to 25 m) corrected; with a file of format 2 that has common terms, those go on every point from their own `rmin_m` on (0.05 m), at any range. Nothing else of a point changes, and no point is added or left out |
 | `/lidar_calibration` | `std_msgs/String` | Which calibration the cloud has, as JSON, once a second while clouds are published. ROS 2 only |
 
-`/lidar_calibration` of a corrected cloud, then of a raw one:
+`/lidar_calibration` of a cloud corrected with a file of format 1, of one corrected
+with a file of format 2 that has common terms, then of a raw one:
 
 ```json
 {"applied":true,"lidar_serial":"ARMCP140030614","format":"lidar_calib/mid360-unit/1",
  "unit":{"serial":"20","label":"parrot-20"},
  "field":{"created":"2026-12-12 11:39","source_sha256":"41e4dc0c…"}}
+{"applied":true,"lidar_serial":"ARMCP140030614","format":"lidar_calib/mid360-unit/2",
+ "unit":{"serial":"20","label":"parrot-20"},
+ "field":{"created":"2026-12-12 11:39","source_sha256":"41e4dc0c…",
+          "common":{"created":"2026-12-23 01:10","source_sha256":"04cbccc3…","knots":18}}}
 {"applied":false,"lidar_serial":"ARMCP140030614"}
 ```
 
 `lidar_serial` is what the LiDAR itself reports; the rest is the unit file's own:
 `field.source_sha256` is the checksum of lidar_calib's field file the values came
-from. A recording of the topic so says which cloud it holds.
+from, and `field.common` says the same of the common terms (and
+`field.angular_rmax_m`, when the file has one). A recording of the topic so says
+which cloud it holds.
 
 **The cloud is `mid360 apply`'s.** `src/mid360_unit/mid360_field.hpp` follows
 lidar_calib's Python operation by operation (`lcal/mid360/field.py`, `cmd_apply`
@@ -79,14 +87,15 @@ the last bit. That holds only without fused multiply-add and without
 `-ffast-math`: `CMakeLists.txt` builds `mid360_unit.cpp` with
 `-ffp-contract=off`, and the header refuses to compile with `-ffast-math`. The
 correction takes 3 to 8 ms a cloud (20 000 points, 10 clouds a second) on a
-desktop PC, by how busy the PC is.
+desktop PC, by how busy the PC is; the common terms of a format 2 file are about
+half a millisecond of it.
 
 **The driver refuses rather than publish a cloud it is not sure of.** A recording
 with a calibration in its metadata must have that calibration in its points.
 
 | When | What stops it | What happens |
 |---|---|---|
-| At start, before anything is sent to the LiDAR | The unit file cannot be read, is of another format or of another model's grid, or holds a value no unit can have (an angle above 0.02 rad, a range above 0.3 m) | The driver says why and exits |
+| At start, before anything is sent to the LiDAR | The unit file cannot be read, is of another format or of another model's grid, holds a value no unit can have (an angle above 0.02 rad, a range above 0.3 m), or is of format 1 with a key of format 2 | The driver says why and exits |
 | | Settings that change the points before the field: `extrinsic_parameter` not all zero, `pcl_data_type` not 1, `pattern_mode` not 0 | The same |
 | When the LiDAR answers | It is no Mid-360 or Mid-360S, or reports another serial number than the file's `unit.lidar_serial` | The driver sets nothing on it, says both serial numbers and exits |
 | While it runs | The state the LiDAR pushes names another serial number: another LiDAR at the same address | The same |
@@ -97,20 +106,37 @@ is published meanwhile. With `publish_freq` other than 10 the driver only warns:
 a point's sweep direction is found within its own cloud, and the field was fitted
 on clouds of 100 ms.
 
-**The unit file** is JSON, format `lidar_calib/mid360-unit/1`, laid out after
-lidar_calib's XT-32 unit files:
+**The unit file** is JSON, format `lidar_calib/mid360-unit/1` or
+`lidar_calib/mid360-unit/2`, laid out after lidar_calib's XT-32 unit files
+(`lidar_calib.py mid360 export` writes it):
 
 | Key | What |
 |---|---|
-| `format` | `lidar_calib/mid360-unit/1` |
+| `format` | `lidar_calib/mid360-unit/1`, or `lidar_calib/mid360-unit/2` for a file with any of the two keys marked "format 2" below |
 | `unit.serial`, `unit.label` | The scanner's serial number and name, as text: what `/lidar_calibration` says |
 | `unit.lidar_serial` | The serial number the LiDAR itself reports. The driver publishes no cloud of another LiDAR |
 | `field.created`, `field.source_sha256` | When the field was fitted, and the checksum of lidar_calib's field file, as text |
 | `field.grid` | The model's grid: `az_sectors`, `elevation_bands_deg`, `ri_range_knots_m`, `ri_intensity_knots`, `period_s`, `branch_window_s`. It must be the grid compiled into the driver (`mid360_field.hpp`) |
 | `field.values` | `br_el`, `br_az` (96 values each), `ln_el` (32), `ln_az`, `ln_rho` (4 each), `ln_h` (16), `ri` (90): radians, and metres for `ln_rho` and `ri` |
 | `field.apply` | `rmin_m`, `rmax_m`: a point nearer or farther is left as it is; `candidate_rmin_m`: the points a sweep direction is found from |
+| `field.apply.angular_rmax_m` (format 2, optional) | Not below `rmax_m`: the field's elevation and azimuth terms are applied up to this range, its range terms (`ln_rho`, `ri`) only up to `rmax_m`. Without it, all of them stop at `rmax_m` |
+| `field.common` (format 2, optional) | The common terms: a second correction shared by the 4 lines. `elevation_knots_deg`: 2 to 64 increasing elevations; `values`: `az0`, `el0`, `az_cos`, `az_sin`, `el_cos`, `el_sin`, one value per knot, radians; `apply`: `rmin_m` and, optionally, `rmax_m`; `created`, `source_sha256`: as text, for `/lidar_calibration` |
 
-Anything else in it (notes, the recordings it was fitted on) is not read.
+Anything else in it (notes, the recordings it was fitted on) is not read. A file of
+format 1 that holds one of the format 2 keys is refused: read as format 1, it
+would be applied without them.
+
+The common terms are what the 7 families cannot hold: an azimuth offset that
+grows with the elevation, the first azimuth harmonic common to the 4 lines, and
+the elevation error inside the two upper elevation bands. At a point of azimuth `az` and elevation
+`el`, already corrected by the families, the errors are
+
+    azimuth   = az0(el) + az_cos(el) cos az + az_sin(el) sin az
+    elevation = el0(el) + el_cos(el) cos az + el_sin(el) sin az
+
+each term linear in `el` between the knots and held outside them. They are
+subtracted from every point between `common.apply.rmin_m` and `rmax_m` (no upper
+limit without `rmax_m`), also from the points beyond the field's own `rmax_m`.
 
 The files: `mid360_field.hpp` is the model (no ROS, no JSON, C++14);
 `mid360_field_json.hpp` reads the unit file with the driver's rapidjson;
@@ -131,6 +157,17 @@ ROS 2 Jazzy, a Release build made with the command of vitomGUI's installer):
   replays a recording's points (in a container without network): the published
   clouds against lidar_calib, with and without time sync, as `PointCloud2` and as
   `CustomMsg`; raw clouds unchanged; and every refusal of the table above.
+
+Format 2 (23 Dec 2026, the same way, with Parrot-20's field and its common terms):
+
+- The library against lidar_calib's Python on the same four recordings, with the
+  file of format 2: 4 919 clouds, 98 292 192 points, none different in any bit;
+  and with the file of format 1, which gives the clouds of 21 Dec.
+- The node against the simulated Mid-360S: four whole recordings with the file of
+  format 2, none of their 98 292 192 points different from lidar_calib; the
+  checks of 21 Dec again with both files; a file whose field's angles and whose
+  common terms each have their own range limits; and the refusals of a file of
+  format 2 that is wrong and of one of format 1 with common terms.
 
 The programs of those checks are not in this repository: they need lidar_calib
 and recordings. At a LiDAR's first start with its unit file, look at the driver's
