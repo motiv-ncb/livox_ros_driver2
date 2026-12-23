@@ -35,6 +35,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 #include <sensor_msgs/msg/temperature.hpp>
+#include <std_msgs/msg/string.hpp>
 #include "livox_ros_driver2/msg/custom_point.hpp"
 #include "livox_ros_driver2/msg/custom_msg.hpp"
 

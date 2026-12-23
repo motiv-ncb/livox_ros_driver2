@@ -267,6 +267,7 @@ typedef struct {
   std::string frame_id;
   ExtParameter extrinsic_param;
   std::string ld_name;
+  std::string mid360_unit_path; /**< vitomGUI: the unit file of a Mid-360, or empty: mid360_unit/. */
   volatile uint32_t set_bits;
   volatile uint32_t get_bits;
 } UserLivoxLidarConfig;

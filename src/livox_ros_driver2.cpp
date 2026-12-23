@@ -176,6 +176,11 @@ DriverNode::DriverNode(const rclcpp::NodeOptions & node_options)
       DRIVER_INFO(*this, "Init lds lidar success!");
     } else {
       DRIVER_ERROR(*this, "Init lds lidar fail!");
+      // vitomGUI: a Mid-360's unit file that cannot be applied stops the driver (mid360_unit/).
+      if (!read_lidar->mid360_unit_error_.empty()) {
+        DRIVER_FATAL(*this, "%s", read_lidar->mid360_unit_error_.c_str());
+        exit(-1);
+      }
     }
   } else {
     DRIVER_ERROR(*this, "Invalid data src (%d), please check the launch file", data_src);
